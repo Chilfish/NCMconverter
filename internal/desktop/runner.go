@@ -23,6 +23,9 @@ type Request struct {
 
 // Report is how one container was handled, shown in the log as it happens.
 type Report struct {
+	// Seq numbers the report within its run, so that two reports for the same
+	// source (a source queued twice, say) still key their rows apart.
+	Seq     int
 	Source  string
 	Dest    string
 	Outcome string
@@ -114,7 +117,9 @@ func runConvert(ctx context.Context, request Request, onFile func(Report)) (Resu
 				result.Failed++
 			}
 			if onFile != nil {
-				onFile(reportOf(file))
+				report := reportOf(file)
+				report.Seq = result.Total
+				onFile(report)
 			}
 		},
 	}

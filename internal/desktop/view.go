@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/chilfish/ncmconverter/internal/app"
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -48,318 +49,488 @@ func icon(shapes string) *ui.SVG {
 			shapes + `</svg>`))
 }
 
-// view builds the window from the state, for every frame.
+// Styles shared by the window's own elements, made once so that every element
+// given one shares its one decoded layer.
+var (
+	// windowRow lays the sidebar beside the content, both stretched.
+	windowRow = s.Of(s.Direction(s.Horizontal), s.Width(s.Fill), s.Height(s.Fill), s.Align(s.Stretch))
+
+	// sidebarColumn holds the section list under the band the window controls
+	// take, pinned at the sidebar's width.
+	sidebarColumn = s.Of(s.Width(sidebarWidth), s.NoShrink(true), s.Direction(s.Vertical))
+
+	// paneColumn is the content beside the sidebar: it takes the rest of the
+	// width, never below zero.
+	paneColumn = s.Of(s.Grow(1), s.MinWidth(0), s.Direction(s.Vertical))
+
+	// contentColumn centers a page of options in the pane, at a readable width.
+	contentColumn = s.Of(s.Direction(s.Vertical), s.Gap(16), s.MaxWidth(contentMaxW))
+
+	// queueColumn holds the queue's actions, its status card and its list.
+	queueColumn = s.Of(s.Direction(s.Vertical), s.Grow(1), s.Gap(12))
+
+	// logColumn holds the log's list and its count.
+	logColumn = s.Of(s.Direction(s.Vertical), s.Grow(1), s.Gap(8))
+
+	// muted12 is quiet text beside a value.
+	muted12 = s.Of(s.FontSize(12), s.TextColor(s.Palette.TextMuted))
+
+	// titleText names the section in the title bar.
+	titleText = s.Of(s.FontSize(15), s.FontWeight(s.Bold), s.SingleLine(true), s.Grow(1))
+
+	// statusCard is the run at a glance: a quiet surface with a border.
+	statusCard = s.Of(
+		s.Direction(s.Vertical),
+		s.Padding(12),
+		s.Gap(8),
+		s.Radius(8),
+		s.Background(s.Palette.Surface),
+		s.BorderWidth(1),
+		s.BorderColor(s.Palette.Border),
+	)
+
+	// dropHint is the empty queue's target: a dashed box centered in the pane.
+	dropHint = s.Of(
+		s.Direction(s.Vertical),
+		s.Align(s.Center),
+		s.Justify(s.Center),
+		s.Gap(8),
+		s.Radius(8),
+		s.BorderWidth(1),
+		s.BorderColor(s.Palette.Border),
+		s.BorderStyle(s.Dashed),
+	)
+
+	// dropHintOver is the target while files are dragged over it.
+	dropHintOver = s.Of(s.BorderColor(s.Palette.Accent), s.Background(s.Palette.Accent.Alpha(0.06)))
+
+	// rowBase lays out one line of the queue or the log.
+	rowBase = s.Of(s.Direction(s.Horizontal), s.Padding(6, 10), s.Gap(8), s.Align(s.Center), s.Radius(6))
+
+	// rowHover is the quiet background a hovered row shows.
+	rowHover = s.Of(s.Hover(s.Background(s.Palette.SurfaceHover)), ui.Animate(&ui.Transition{
+		Colors:    true,
+		Animation: ui.Animation{Duration: 120 * time.Millisecond},
+	}))
+
+	// rowGap is a small column inside a row, for a path over its details.
+	rowGap = s.Of(s.Direction(s.Vertical), s.Grow(1), s.Gap(2))
+
+	// markBox sizes the mark before a queued source.
+	markBox = s.Of(s.Width(16), s.Height(16), s.Align(s.Center), s.Justify(s.Center), s.NoShrink(true))
+
+	// icon15 sizes an inline icon.
+	icon15 = s.Of(s.Width(15), s.Height(15))
+
+	// icon28 sizes the empty state's icon.
+	icon28 = s.Of(s.Width(28), s.Height(28))
+
+	// emptyState centers an empty pane's icon and message.
+	emptyState = s.Of(s.Direction(s.Vertical), s.Grow(1), s.Align(s.Center), s.Justify(s.Center), s.Gap(8))
+
+	// actionsRow is the queue's buttons, with a spacer before the last.
+	actionsRow = s.Of(s.Direction(s.Horizontal), s.Gap(8), s.Align(s.Center))
+
+	// statsRow is the count under the queue, quiet and small.
+	statsRow = s.Of(s.Direction(s.Horizontal), s.Gap(8), s.Align(s.Center))
+
+	// titleBarRow is the bar under the window controls: it drags the window.
+	titleBarRow = s.Of(s.Direction(s.Horizontal), s.Height(titleBarHeight), s.NoShrink(true), s.Align(s.Center), s.Gap(8))
+
+	// optionsPage is the padding around the options.
+	optionsPage = s.Of(s.Direction(s.Vertical), s.Padding(20, 24), s.Gap(16), s.MaxWidth(contentMaxW))
+
+	// queuePage is the padding around the queue.
+	queuePage = s.Of(s.Direction(s.Vertical), s.Padding(16, 20), s.Gap(12))
+
+	// logPage is the padding around the log.
+	logPage = s.Of(s.Direction(s.Vertical), s.Padding(16, 20), s.Gap(8))
+)
+
+// statusStyle colors the mark and the label of a queued source.
+func statusStyle(kind int) s.Attr {
+	switch kind {
+	case kindActive:
+		return s.TextColor(s.Palette.Accent)
+	case kindDone:
+		return s.TextColor(s.Palette.Success)
+	case kindFailed, kindInvalid:
+		return s.TextColor(s.Palette.Danger)
+	default:
+		return s.TextColor(s.Palette.TextMuted)
+	}
+}
+
+// runState names a run that ended, and the color it shows.
+func runState(result Result, fault bool) (string, s.Color) {
+	switch {
+	case fault:
+		return "运行失败", s.Palette.Danger
+	case result.Canceled:
+		return "已取消", s.Palette.Warning
+	case result.Failed > 0:
+		return fmt.Sprintf("完成 · %d 个失败", result.Failed), s.Palette.Danger
+	case result.DryRun:
+		return "试运行完成", s.Palette.TextMuted
+	default:
+		return "已完成", s.Palette.Success
+	}
+}
+
+// view builds the window from the state, once.
 //
-// It is the window's Content: it runs on the main thread, and only reads and
-// writes the state it is handed.
-func (a *App) view(c *ui.Context) {
+// It is the window's Content: it runs on the main thread when the window
+// opens, and its elements follow the app's signals from then on.
+func (a *App) view() {
+	c := ui.Current()
 	a.tune(c)
+	// Toasts are asked for by name, from handlers, once the view exists.
+	a.toastFn = func(message string) { c.Toast(message) }
 
-	// A message an action asked for, shown as a toast in the frame after it.
-	if a.showToast != "" {
-		c.Toast(a.showToast)
-		a.showToast = ""
-	}
-	// The shortcut the menu also offers.
-	if !a.running && c.Shortcut(ui.Cmd, ui.KeyEnter) {
-		a.start()
-	}
+	// The menu's shortcut, kept while the window shows.
+	ui.Shortcut(ui.Cmd, ui.KeyEnter, a.start)
 
-	t := c.Theme()
-	// The window's material shows wherever the view draws no background, so
-	// the sidebar is left bare and the content pane is not. Where there is no
-	// material the sidebar draws a background of its own instead.
+	// The window's material shows wherever the view draws no background: the
+	// root draws none then, and neither does the sidebar.
 	vibrant := c.Vibrancy()
-	if vibrant {
-		c.Root().Background(ui.Transparent)
-	}
-	ui.Row(c).Fill().AlignItems(ui.Stretch).Children(func() {
-		a.sidebar(c, t, vibrant)
-		a.pane(c, t)
+	c.Root().Style(s.Dynamic(func() s.Attr {
+		if vibrant.Get() {
+			return s.Background(s.Transparent)
+		}
+		return s.Attr{}
+	}))
+	bar := c.TitleBar()
+	ui.Row().Style(windowRow).Children(func() {
+		a.sidebar(vibrant)
+		a.pane(bar)
 	})
 }
 
-// tune makes the default theme rounder, closer to the desktop's own apps.
+// tune makes the default themes rounder, closer to the desktop's own apps.
 // Everything else keeps following the system: the appearance, the accent
-// color, the text size and the contrast.
+// color, the text size and the contrast, read again as they change.
 func (a *App) tune(c *ui.Context) {
-	t := *c.Theme()
-	t.Radius = 8
-	c.SetTheme(&t)
+	ui.Effect(func() {
+		prefs := c.Preferences()
+		light := *ui.LightTheme()
+		light.Radius = 8
+		light = *light.WithPreferences(prefs)
+		dark := *ui.DarkTheme()
+		dark.Radius = 8
+		dark = *dark.WithPreferences(prefs)
+		c.SetThemes(&light, &dark)
+	})
 }
 
 // sidebar is the source list choosing the section, over the window's material.
-func (a *App) sidebar(c *ui.Context, t *ui.Theme, vibrant bool) {
-	side := ui.Column(c).Width(sidebarWidth).Shrink(0)
-	if !vibrant {
-		side.Background(t.Surface)
-	}
+func (a *App) sidebar(vibrant ui.Reader[bool]) {
+	side := ui.Column().Style(sidebarColumn)
+	// On platforms without the window's material the sidebar draws a
+	// background of its own, so it does not read as the pane's.
+	side.Style(s.Dynamic(func() s.Attr {
+		if vibrant.Get() {
+			return s.Background(s.Transparent)
+		}
+		return s.Background(s.Palette.Surface)
+	}))
 	side.Children(func() {
 		// The band the window controls take, which also drags the window.
-		ui.Box(c).Height(titleBarHeight).Shrink(0).DragWindow()
-		list := ui.Sidebar(c, &a.section, func() {
-			ui.SidebarItem(c, sectionQueue, iconQueue, "转换队列").Children(func() {
-				if n := len(a.queue); n > 0 {
-					ui.Badge(c, strconv.Itoa(n))
-				}
+		ui.Box().Style(s.Height(titleBarHeight), s.NoShrink(true)).DragWindow()
+		ui.Sidebar(a.section, func() {
+			ui.SidebarItem(sectionQueue, iconQueue, "转换队列").Children(func() {
+				ui.Show(func() bool { return len(a.queue.Get()) > 0 }, func() {
+					ui.Badge(func() string { return strconv.Itoa(len(a.queue.Get())) })
+				})
 			})
-			ui.SidebarItem(c, sectionOptions, iconOptions, "选项")
-			ui.SidebarItem(c, sectionLog, iconLog, "日志").Children(func() {
-				if n := len(a.log); n > 0 {
-					ui.Badge(c, strconv.Itoa(n))
-				}
+			ui.SidebarItem(sectionOptions, iconOptions, "选项")
+			ui.SidebarItem(sectionLog, iconLog, "日志").Children(func() {
+				ui.Show(func() bool { return len(a.logs.Get()) > 0 }, func() {
+					ui.Badge(func() string { return strconv.Itoa(len(a.logs.Get())) })
+				})
 			})
-		}).Grow(1).Label("导航")
-		if vibrant {
-			list.Background(ui.Transparent)
-		}
+		}).Style(s.Grow(1)).Style(s.Dynamic(func() s.Attr {
+			if vibrant.Get() {
+				return s.Background(s.Transparent)
+			}
+			return s.Attr{}
+		})).Label("导航")
 	})
 }
 
 // pane is the section chosen, under the title bar holding its actions.
-func (a *App) pane(c *ui.Context, t *ui.Theme) {
-	pane := ui.Column(c).Grow(1).MinWidth(0).Background(t.Background)
+func (a *App) pane(bar ui.Reader[ui.TitleBar]) {
+	pane := ui.Column().Style(paneColumn).Style(s.Background(s.Palette.Background))
 	pane.Children(func() {
-		a.titleBar(c, t)
-		ui.Divider(c)
-		switch a.section {
-		case sectionOptions:
-			ui.Scroll(c).Grow(1).Children(func() {
-				ui.Column(c).Padding(t.Space(5), t.Space(6)).Gap(t.Space(4)).MaxWidth(contentMaxW).Children(func() {
-					a.optionsBody(c, t)
+		a.titleBar(bar)
+		ui.Divider()
+		ui.DynamicOn(func() string { return a.section.Get() }, func(section string) {
+			switch section {
+			case sectionOptions:
+				ui.ScrollView().Style(s.Grow(1)).Children(func() {
+					ui.Column().Style(optionsPage).Children(func() { a.optionsBody() })
 				})
-			})
-		case sectionLog:
-			a.logBody(c, t)
-		default:
-			a.queueBody(c, t)
-		}
+			case sectionLog:
+				a.logBody()
+			default:
+				a.queueBody()
+			}
+		})
 	})
 }
 
 // titleBar names the section, shows where the run is, and holds its actions.
 // It drags the window by its empty room, and keeps clear of the window
 // controls.
-func (a *App) titleBar(c *ui.Context, t *ui.Theme) {
-	bar := c.TitleBar()
-	ui.Row(c).Height(titleBarHeight).Shrink(0).AlignItems(ui.Center).
-		Padding(0, bar.Right+t.Space(4), 0, bar.Left+t.Space(4)).
-		Gap(t.Space(2)).DragWindow().Children(func() {
-		ui.Text(c, sectionTitle(a.section)).FontSize(15).Bold().SingleLine().Grow(1)
-		if a.hasRun {
-			// The state of the run stays visible from every section.
-			if a.running {
-				ui.Spinner(c).Label("转换中")
-				ui.Textf(c, "%d / %d", a.done, a.planned).FontSize(12).TextColor(t.TextMuted)
-			} else {
-				label, color := runState(t, a.counts, a.fault != "")
-				pill := ui.Badge(c, label)
-				pill.Background(color.Alpha(0.15)).TextColor(color)
-			}
-		}
-		if a.running {
-			if ui.Button(c, "取消").Clicked() {
-				a.cancel()
-			}
-		}
-		ui.PrimaryButton(c, "开始转换").Disabled(a.running || len(a.queue) == 0).OnClick(a.start)
+func (a *App) titleBar(bar ui.Reader[ui.TitleBar]) {
+	ui.Row().Style(titleBarRow).Style(s.Dynamic(func() s.Attr {
+		b := bar.Get()
+		return s.Padding(0, b.Right+16, 0, b.Left+16)
+	})).DragWindow().Children(func() {
+		ui.Text(func() string { return sectionTitle(a.section.Get()) }).Style(titleText)
+		// The state of the run stays visible from every section.
+		ui.Show(func() bool { return a.hasRun.Get() }, func() {
+			ui.Show(func() bool { return a.running.Get() }, func() {
+				ui.Row().Style(s.Direction(s.Horizontal), s.Gap(8), s.Align(s.Center)).Children(func() {
+					ui.Spinner().Label("转换中")
+					ui.Textf("%d / %d", a.done, a.planned).Style(muted12)
+					ui.Button("取消").OnClick(a.cancel)
+				})
+			}, func() {
+				ui.Text(func() string {
+					label, _ := runState(a.counts.Get(), a.fault.Get() != "")
+					return label
+				}).Style(s.Dynamic(func() s.Attr {
+					_, color := runState(a.counts.Get(), a.fault.Get() != "")
+					return s.Of(
+						s.Padding(2, 8),
+						s.Radius(6),
+						s.Background(color.Alpha(0.15)),
+						s.TextColor(color),
+						s.FontSize(12),
+					)
+				}))
+			})
+		})
+		ui.PrimaryButton("开始转换").
+			Disabled(func() bool { return a.running.Get() || len(a.queue.Get()) == 0 }).
+			OnClick(a.start)
 	})
 }
 
 // queueBody is the inputs to convert, and how the run is going with them.
-func (a *App) queueBody(c *ui.Context, t *ui.Theme) {
-	ui.Column(c).Grow(1).Padding(t.Space(4), t.Space(5)).Gap(t.Space(3)).Children(func() {
-		ui.Row(c).Gap(t.Space(2)).AlignItems(ui.Center).Children(func() {
-			if ui.Button(c, "添加文件…").Disabled(a.running).Clicked() {
-				a.pickFiles()
-			}
-			if ui.Button(c, "添加文件夹…").Disabled(a.running).Clicked() {
-				a.pickDirectory()
-			}
-			ui.Spacer(c)
-			if ui.Button(c, "清空").Disabled(a.running || len(a.queue) == 0).Clicked() {
-				a.clearQueue()
-			}
+func (a *App) queueBody() {
+	ui.Column().Style(queuePage, s.Grow(1)).Children(func() {
+		ui.Row().Style(actionsRow).Children(func() {
+			ui.Button("添加文件…").Disabled(func() bool { return a.running.Get() }).OnClick(a.pickFiles)
+			ui.Button("添加文件夹…").Disabled(func() bool { return a.running.Get() }).OnClick(a.pickDirectory)
+			ui.Spacer()
+			ui.Button("清空").
+				Disabled(func() bool { return a.running.Get() || len(a.queue.Get()) == 0 }).
+				OnClick(a.clearQueue)
 		})
-		if a.hasRun {
-			a.statusCard(c, t)
-		}
-		if len(a.queue) == 0 {
-			a.dropZone(c, t).Grow(1)
-		} else {
-			a.queueRows(c, t).Grow(1)
-		}
-		ui.Row(c).Gap(t.Space(2)).AlignItems(ui.Center).Children(func() {
-			if a.stats != "" {
-				ui.Text(c, a.stats).FontSize(12).TextColor(t.TextMuted)
-			}
-			ui.Spacer(c)
-			if !a.hasRun {
-				ui.Text(c, a.summary).FontSize(12).SingleLine().TextColor(t.TextMuted)
-			}
+		ui.Show(func() bool { return a.hasRun.Get() }, func() { a.statusCardBody() })
+		ui.Show(func() bool { return len(a.queue.Get()) == 0 }, func() {
+			a.dropZone()
+		}, func() {
+			a.queueRows()
+		})
+		ui.Row().Style(statsRow).Children(func() {
+			ui.Show(func() bool { return a.stats.Get() != "" }, func() {
+				ui.Text(a.stats).Style(muted12)
+			})
+			ui.Spacer()
+			ui.Show(func() bool { return !a.hasRun.Get() }, func() {
+				ui.Text(a.summary).Style(muted12, s.SingleLine(true))
+			})
 		})
 	})
 }
 
-// statusCard is the run at a glance: how far along, what came of it, and where
-// the results are. It stays up after the run, so the outcome is not lost when
-// the log scrolls.
-func (a *App) statusCard(c *ui.Context, t *ui.Theme) {
-	card := ui.Column(c).Padding(t.Space(3)).Gap(t.Space(2)).Radius(t.Radius).
-		Background(t.Surface).Border(1, t.Border)
-	card.Children(func() {
-		if a.running {
-			ui.Progress(c, a.progressValue()).Label("转换进度")
-		}
-		ui.Row(c).Gap(t.Space(2)).AlignItems(ui.Center).Children(func() {
-			a.pill(c, t, "已转换", a.counts.Converted, t.Success)
-			a.pill(c, t, "已跳过", a.counts.Skipped, t.Warning)
-			a.pill(c, t, "失败", a.counts.Failed, t.Danger)
-			ui.Spacer(c)
-			if a.summary != "" {
-				ui.Text(c, a.summary).FontSize(12).SingleLine().TextColor(t.TextMuted)
-			}
-			if !a.running && !a.counts.DryRun {
-				if ui.Button(c, "打开输出目录").Disabled(a.outputDir == "").Clicked() {
-					a.openOutput()
-				}
-			}
+// statusCardBody is the run at a glance: how far along, what came of it, and
+// where the results are. It stays up after the run, so the outcome is not lost
+// when the log scrolls.
+func (a *App) statusCardBody() {
+	ui.Column().Style(statusCard).Children(func() {
+		ui.Show(func() bool { return a.running.Get() }, func() {
+			ui.ProgressBar(func() float64 { return a.progressValue() }).Label("转换进度")
 		})
-		if a.fault != "" {
-			ui.Text(c, a.fault).FontSize(12).Selectable().TextColor(t.Danger)
-		}
+		ui.Row().Style(s.Direction(s.Horizontal), s.Gap(8), s.Align(s.Center)).Children(func() {
+			a.pill("已转换", func() int { return a.counts.Get().Converted }, s.Palette.Success)
+			a.pill("已跳过", func() int { return a.counts.Get().Skipped }, s.Palette.Warning)
+			a.pill("失败", func() int { return a.counts.Get().Failed }, s.Palette.Danger)
+			ui.Spacer()
+			ui.Show(func() bool { return a.summary.Get() != "" }, func() {
+				ui.Text(a.summary).Style(muted12, s.SingleLine(true))
+			})
+			ui.Show(func() bool { return !a.running.Get() && !a.counts.Get().DryRun }, func() {
+				ui.Button("打开输出目录").
+					Disabled(func() bool { return a.outputDir.Get() == "" }).
+					OnClick(a.openOutput)
+			})
+		})
+		ui.Show(func() bool { return a.fault.Get() != "" }, func() {
+			ui.Text(a.fault).Style(s.FontSize(12), s.TextColor(s.Palette.Danger)).Selectable()
+		})
 	})
 }
 
 // pill is one outcome of the run, tinted when it happened and quiet when it did
 // not, so the counts that matter stand out.
-func (a *App) pill(c *ui.Context, t *ui.Theme, label string, n int, color ui.Color) {
-	el := ui.Badge(c, fmt.Sprintf("%s %d", label, n))
-	if n == 0 {
-		el.Background(t.TextMuted.Alpha(0.12)).TextColor(t.TextMuted)
-		return
-	}
-	el.Background(color.Alpha(0.15)).TextColor(color)
+func (a *App) pill(label string, count func() int, color s.Color) {
+	ui.Text(func() string { return fmt.Sprintf("%s %d", label, count()) }).Style(s.Dynamic(func() s.Attr {
+		if count() == 0 {
+			return s.Of(
+				s.Padding(2, 8),
+				s.Radius(6),
+				s.Background(s.Palette.TextMuted.Alpha(0.12)),
+				s.TextColor(s.Palette.TextMuted),
+				s.FontSize(12),
+			)
+		}
+		return s.Of(
+			s.Padding(2, 8),
+			s.Radius(6),
+			s.Background(color.Alpha(0.15)),
+			s.TextColor(color),
+			s.FontSize(12),
+		)
+	}))
 }
 
 // dropZone is the empty-queue hint, and takes files dragged onto it.
-func (a *App) dropZone(c *ui.Context, t *ui.Theme) ui.Element {
-	zone := ui.Column(c).Center().Gap(t.Space(2)).
-		Radius(t.Radius).BorderWidth(1).BorderColor(t.Border).BorderStyle(ui.BorderDashed)
-	if zone.FileDragOver() {
-		zone.BorderColor(t.Accent).Background(t.Accent.Alpha(0.06))
-	}
+func (a *App) dropZone() {
+	over := ui.NewSignal(false)
+	zone := ui.Column().Style(dropHint, s.Grow(1)).Style(s.Dynamic(func() s.Attr {
+		if over.Get() {
+			return dropHintOver
+		}
+		return s.Attr{}
+	}))
+	zone.OnFileDragOver(func(in bool) { over.Set(in) })
+	zone.OnFileDrop(func(files []string) { a.addPaths(files) })
 	zone.Children(func() {
-		ui.Icon(c, iconEmpty).Size(28, 28).TextColor(t.TextMuted)
-		ui.Text(c, "把 .ncm 文件或文件夹拖进窗口").TextColor(t.TextMuted)
-		ui.Text(c, "或点上面的按钮添加").FontSize(12).TextColor(t.TextMuted)
+		ui.Icon(iconEmpty).Style(icon28, s.TextColor(s.Palette.TextMuted))
+		ui.Text("把 .ncm 文件或文件夹拖进窗口").Style(s.TextColor(s.Palette.TextMuted))
+		ui.Text("或点上面的按钮添加").Style(muted12)
 	})
-	if files := zone.DroppedFiles(); files != nil {
-		a.addPaths(files)
-	}
-	return zone
 }
 
 // queueRows lists the queued sources, each with where it is in the run.
-func (a *App) queueRows(c *ui.Context, t *ui.Theme) ui.Element {
-	a.queueList.Key = func(row int) any { return a.queue[row].path }
-	return ui.List(c, &a.queueList, len(a.queue), func(row int) {
-		entry := a.queue[row]
-		label, kind := entry.status(a.dryRun)
-		color := statusColor(t, kind)
-		rowEl := ui.Row(c).Padding(t.Space(1.5), t.Space(2.5)).Gap(t.Space(2)).
-			AlignItems(ui.Center).Radius(6)
-		if rowEl.Hovered() {
-			rowEl.Background(t.SurfaceHover)
-		}
-		rowEl.Transition(ui.ElementTransition{Colors: true, Duration: 120 * time.Millisecond})
-		rowEl.ContextMenu(func(m *ui.Menu) {
-			if m.Item("移除").Disabled(a.running).Chosen() {
-				a.removeAt(row)
-			}
-		})
-		rowEl.Children(func() {
-			ui.Row(c).Width(16).Center().Children(func() {
-				if kind == kindActive {
-					ui.Spinner(c).Label("转换中")
-				} else {
-					ui.Icon(c, statusIcon(kind)).Size(15, 15).TextColor(color)
-				}
+func (a *App) queueRows() {
+	ui.List(a.queue, func(entry *queueEntry) string { return entry.path }, func(entry *queueEntry, _ ui.ListRow) {
+		a.queueRow(entry)
+	}).Style(s.Grow(1)).RowLabel(func(entry *queueEntry) string { return entry.path }).Label("转换队列")
+}
+
+// queueRow is one queued source: its mark, its path, where the run is with it,
+// and a button that takes it off the queue.
+func (a *App) queueRow(entry *queueEntry) {
+	progress := entry.progress
+	label := ui.NewMemo(func() string {
+		text, _ := statusOf(progress.Get(), a.dryRun.Get())
+		return text
+	})
+	kind := ui.NewMemo(func() int {
+		_, k := statusOf(progress.Get(), a.dryRun.Get())
+		return k
+	})
+	el := ui.Row().Style(rowBase, rowHover)
+	el.ContextMenu(func(m *ui.Menu) {
+		m.Item("移除").Disabled(a.running.Get()).OnClick(func() { a.removePath(entry.path) })
+	})
+	el.Children(func() {
+		ui.Box().Style(markBox).Children(func() {
+			ui.Show(func() bool { return kind.Get() == kindActive }, func() {
+				ui.Spinner().Label("转换中")
+			}, func() {
+				ui.Icon(func() *ui.SVG { return statusIcon(kind.Get()) }).Style(icon15,
+					s.Dynamic(func() s.Attr { return statusStyle(kind.Get()) }))
 			})
-			ui.Text(c, entry.path).SingleLine().Grow(1).Tooltip(entry.path)
-			ui.Text(c, label).FontSize(12).SingleLine().TextColor(color)
-			ui.Button(c, "移除").Disabled(a.running).OnClick(func() { a.removeAt(row) })
 		})
+		ui.Text(entry.path).Style(s.SingleLine(true), s.Grow(1)).Tooltip(entry.path)
+		ui.Text(label).Style(s.FontSize(12), s.SingleLine(true),
+			s.Dynamic(func() s.Attr { return statusStyle(kind.Get()) }))
+		ui.Button("移除").Disabled(func() bool { return a.running.Get() }).OnClick(func() { a.removePath(entry.path) })
 	})
 }
 
 // optionsBody is the options of a run, as a native form.
-func (a *App) optionsBody(c *ui.Context, t *ui.Theme) {
+func (a *App) optionsBody() {
 	// Disabled while a run is in flight, so they cannot change under it.
-	ui.Fieldset(c, "转换选项", func() {
-		ui.Form(c, func() {
-			ui.Field(c, "输出目录", func() {
-				ui.Row(c).Gap(t.Space(1.5)).Children(func() {
-					ui.TextInput(c, &a.output).Placeholder("留空则与源文件同目录").Grow(1)
-					if ui.Button(c, "选择…").Clicked() {
-						a.pickOutput()
-					}
+	ui.Fieldset("转换选项", func() {
+		ui.Form(func() {
+			ui.Field("输出目录", func() {
+				ui.Row().Style(s.Direction(s.Horizontal), s.Gap(6)).Children(func() {
+					ui.TextInput(a.output).Placeholder("留空则与源文件同目录").Style(s.Grow(1))
+					ui.Button("选择…").OnClick(a.pickOutput)
 				})
 			})
-			ui.Field(c, "命名模板", func() {
-				ui.TextInput(c, &a.template).Placeholder("{artist} - {title}")
+			ui.Field("命名模板", func() {
+				ui.TextInput(a.template).Placeholder("{artist} - {title}")
 			}).Description("{name} {title} {artist} {album} {id} {format}")
-			ui.Field(c, "目录层级 depth", func() {
-				if ui.NumberInput(c, &a.depth, 0, 99, 1).Changed() {
-					a.refreshStats()
-				}
+			ui.Field("目录层级 depth", func() {
+				ui.NumberInput(a.depth, 0, 99, 1).OnChange(a.refreshStats)
 			})
-			ui.Field(c, "并发数 threads", func() {
-				ui.NumberInput(c, &a.threads, 1, 64, 1)
+			ui.Field("并发数 threads", func() {
+				ui.NumberInput(a.threads, 1, 64, 1)
 			})
-			ui.Field(c, "写入标签与封面", func() { ui.Switch(c, &a.tag) })
-			ui.Field(c, "跳过已存在的文件", func() { ui.Switch(c, &a.skipExisting) })
-			ui.Field(c, "试运行（只列出，不写入）", func() { ui.Switch(c, &a.dryRun) })
+			ui.Field("写入标签与封面", func() { ui.Switch(a.tag, "") })
+			ui.Field("跳过已存在的文件", func() { ui.Switch(a.skipExisting, "") })
+			ui.Field("试运行（只列出，不写入）", func() { ui.Switch(a.dryRun, "") })
 		})
-	}).Disabled(a.running)
+	}).Disabled(func() bool { return a.running.Get() })
 }
 
 // logBody is what each container did, following its end as the run goes.
-func (a *App) logBody(c *ui.Context, t *ui.Theme) {
-	ui.Column(c).Grow(1).Padding(t.Space(4), t.Space(5)).Gap(t.Space(2)).Children(func() {
-		if len(a.log) == 0 {
-			ui.Column(c).Grow(1).Center().Gap(t.Space(2)).Children(func() {
-				ui.Icon(c, iconLog).Size(28, 28).TextColor(t.TextMuted)
-				ui.Text(c, "还没有记录。").TextColor(t.TextMuted)
+func (a *App) logBody() {
+	ui.Column().Style(logPage, s.Grow(1)).Children(func() {
+		ui.Show(func() bool { return len(a.logs.Get()) == 0 }, func() {
+			ui.Column().Style(emptyState).Children(func() {
+				ui.Icon(iconLog).Style(icon28, s.TextColor(s.Palette.TextMuted))
+				ui.Text("还没有记录。").Style(s.TextColor(s.Palette.TextMuted))
 			})
-			return
-		}
-		a.logList.FollowEnd = true
-		ui.List(c.Key("log"), &a.logList, len(a.log), func(row int) { a.logRow(c, row) }).Grow(1)
-		ui.Textf(c, "%d 条", len(a.log)).FontSize(12).TextColor(t.TextMuted)
+		}, func() {
+			ui.Column().Style(logColumn).Children(func() {
+				ui.List(a.logs, func(report Report) int { return reportKey(report) }, a.logRow).
+					Style(s.Grow(1)).
+					FollowEnd().
+					Label("日志")
+				ui.Text(func() string { return fmt.Sprintf("%d 条", len(a.logs.Get())) }).Style(muted12)
+			})
+		})
 	})
 }
 
 // logRow is one line of the log: the outcome in a tinted pill, and where the
 // file went.
-func (a *App) logRow(c *ui.Context, row int) {
-	report := a.log[row]
-	t := c.Theme()
-	color := outcomeColor(t, report.Outcome)
-	ui.Row(c).Padding(t.Space(1.5), t.Space(2)).Gap(t.Space(2)).AlignItems(ui.Center).Children(func() {
-		ui.Badge(c, outcomeLabel(report.Outcome)).Background(color.Alpha(0.15)).TextColor(color)
-		ui.Column(c).Grow(1).Gap(t.Space(0.5)).Children(func() {
+func (a *App) logRow(report Report, row ui.ListRow) {
+	color := outcomeColor(report.Outcome)
+	ui.Row().Style(rowBase).Children(func() {
+		ui.Text(outcomeLabel(report.Outcome)).Style(s.Dynamic(func() s.Attr {
+			return s.Of(
+				s.Padding(2, 8),
+				s.Radius(6),
+				s.Background(color.Alpha(0.15)),
+				s.TextColor(color),
+				s.FontSize(12),
+			)
+		}))
+		ui.Column().Style(rowGap).Children(func() {
 			text := report.Source
 			if report.Dest != "" {
 				text = report.Source + " → " + report.Dest
 			}
-			ui.Text(c, text).FontSize(12).SingleLine().Selectable().Tooltip(text)
+			ui.Text(text).Style(s.FontSize(12), s.SingleLine(true)).Selectable().Tooltip(text)
 			if report.Err != "" {
-				ui.Text(c, report.Err).FontSize(12).TextColor(t.Danger)
+				ui.Text(report.Err).Style(s.FontSize(12), s.TextColor(s.Palette.Danger))
 			}
 		})
 	})
 }
+
+// reportKey is a report's identity in the log, so a row keeps its place as
+// later reports arrive.
+func reportKey(report Report) int { return report.Seq }
 
 // sectionTitle is what the title bar and the sidebar call a section.
 func sectionTitle(section string) string {
@@ -387,43 +558,14 @@ func statusIcon(kind int) *ui.SVG {
 	}
 }
 
-// statusColor colors the mark and the label of a queued source.
-func statusColor(t *ui.Theme, kind int) ui.Color {
-	switch kind {
-	case kindActive:
-		return t.Accent
-	case kindDone:
-		return t.Success
-	case kindFailed, kindInvalid:
-		return t.Danger
-	default:
-		return t.TextMuted
-	}
-}
-
-// runState names a run that ended, and colors it.
-func runState(t *ui.Theme, result Result, fault bool) (string, ui.Color) {
-	switch {
-	case fault:
-		return "运行失败", t.Danger
-	case result.Canceled:
-		return "已取消", t.Warning
-	case result.Failed > 0:
-		return fmt.Sprintf("完成 · %d 个失败", result.Failed), t.Danger
-	case result.DryRun:
-		return "试运行完成", t.TextMuted
-	default:
-		return "已完成", t.Success
-	}
-}
-
 // progressValue is what the progress bar fills to: a negative value shows
 // activity of unknown length, before the work to do is known.
 func (a *App) progressValue() float64 {
-	if a.planned <= 0 {
+	planned := a.planned.Get()
+	if planned <= 0 {
 		return -1
 	}
-	return min(a.progress, 1)
+	return min(a.progress.Get(), 1)
 }
 
 // outcomeLabel is how each outcome of a run reads on screen.
@@ -443,16 +585,16 @@ func outcomeLabel(outcome string) string {
 }
 
 // outcomeColor colors an outcome's badge.
-func outcomeColor(t *ui.Theme, outcome string) ui.Color {
+func outcomeColor(outcome string) s.Color {
 	switch outcome {
 	case string(app.OutcomeConverted):
-		return t.Success
+		return s.Palette.Success
 	case string(app.OutcomeSkipped):
-		return t.Warning
+		return s.Palette.Warning
 	case string(app.OutcomeFailed):
-		return t.Danger
+		return s.Palette.Danger
 	default:
-		return t.TextMuted
+		return s.Palette.TextMuted
 	}
 }
 

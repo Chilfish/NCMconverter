@@ -46,10 +46,12 @@ func Run() error {
 	return mygo.App.Run()
 }
 
-// queueEntry is one source in the queue, and how far the run has got with it.
-type queueEntry struct {
-	path string
-
+// entryProgress is how far the run has got with one queued source.
+//
+// It is one signal per source, so a report from the run wakes the row of the
+// source it belongs to and nothing else, and the row reads all of it from one
+// value.
+type entryProgress struct {
 	// scanned is set once the source has been expanded, so a source reads as
 	// waiting rather than as holding nothing before that.
 	scanned bool
@@ -64,6 +66,17 @@ type queueEntry struct {
 	failed    int
 }
 
+// queueEntry is one source in the queue, and how far the run has got with it.
+type queueEntry struct {
+	path     string
+	progress *ui.Signal[entryProgress]
+}
+
+// newQueueEntry queues path, waiting to be scanned.
+func newQueueEntry(path string) *queueEntry {
+	return &queueEntry{path: path, progress: ui.NewSignal(entryProgress{})}
+}
+
 // The states a queued source can be in, and the mark drawn before it.
 const (
 	kindPending = iota // waiting, or nothing to do yet
@@ -74,35 +87,36 @@ const (
 	kindInvalid        // the path cannot be read
 )
 
-// status is what a source shows beside its path, and the kind of mark before it.
-func (e *queueEntry) status(dryRun bool) (string, int) {
+// statusOf is what a source shows beside its path, and the kind of mark
+// before it.
+func statusOf(p entryProgress, dryRun bool) (string, int) {
 	switch {
-	case e.invalid:
+	case p.invalid:
 		return "路径不可用", kindInvalid
-	case !e.scanned:
+	case !p.scanned:
 		return "待处理", kindPending
-	case e.total == 0:
+	case p.total == 0:
 		return "无 .ncm", kindEmpty
-	case e.done >= e.total:
-		return e.resultText(dryRun), outcomeKind(e.failed)
-	case e.started:
-		return fmt.Sprintf("转换中 · %d/%d", e.done, e.total), kindActive
+	case p.done >= p.total:
+		return resultTextOf(p, dryRun), outcomeKind(p.failed)
+	case p.started:
+		return fmt.Sprintf("转换中 · %d/%d", p.done, p.total), kindActive
 	default:
-		return fmt.Sprintf("待处理 · %d 个", e.total), kindPending
+		return fmt.Sprintf("待处理 · %d 个", p.total), kindPending
 	}
 }
 
-// resultText describes a source the run has finished.
-func (e *queueEntry) resultText(dryRun bool) string {
+// resultTextOf describes a source the run has finished.
+func resultTextOf(p entryProgress, dryRun bool) string {
 	if dryRun {
-		return fmt.Sprintf("%d 个将转换", e.total)
+		return fmt.Sprintf("%d 个将转换", p.total)
 	}
-	parts := []string{fmt.Sprintf("%d 已转换", e.converted)}
-	if e.skipped > 0 {
-		parts = append(parts, fmt.Sprintf("%d 跳过", e.skipped))
+	parts := []string{fmt.Sprintf("%d 已转换", p.converted)}
+	if p.skipped > 0 {
+		parts = append(parts, fmt.Sprintf("%d 跳过", p.skipped))
 	}
-	if e.failed > 0 {
-		parts = append(parts, fmt.Sprintf("%d 失败", e.failed))
+	if p.failed > 0 {
+		parts = append(parts, fmt.Sprintf("%d 失败", p.failed))
 	}
 	return strings.Join(parts, " · ")
 }
@@ -118,56 +132,75 @@ func outcomeKind(failed int) int {
 // App is what the window shows: the queue, the options and how the run is
 // going.
 //
-// The view reads and writes it on the main thread only. The conversion runs on
-// a goroutine of its own and hands its results back with Window.Update.
+// Its state is signals, which the view binds to and the conversion, on a
+// goroutine of its own, changes through Window.Update. Signals the app makes
+// here outlive the window's view, so a second window shows the same state.
 type App struct {
 	win   *mygo.Window
 	run   runner
 	build string
+	// toastFn shows a message in the window, set once the view runs.
+	toastFn func(string)
 
-	// The queue and the options, bound to the controls by pointer.
-	queue        []*queueEntry
-	output       string
-	template     string
-	depth        float64
-	threads      float64
-	tag          bool
-	skipExisting bool
-	dryRun       bool
+	// The queue and the options, which the controls write.
+	queue        *ui.Signal[[]*queueEntry]
+	output       *ui.Signal[string]
+	template     *ui.Signal[string]
+	depth        *ui.Signal[float64]
+	threads      *ui.Signal[float64]
+	tag          *ui.Signal[bool]
+	skipExisting *ui.Signal[bool]
+	dryRun       *ui.Signal[bool]
 
 	// The run in flight, or the last one.
-	hasRun    bool
-	running   bool
+	hasRun    *ui.Signal[bool]
+	running   *ui.Signal[bool]
 	cancelRun context.CancelFunc
 	owners    map[string]int // a container to the queue entry that owns it
-	progress  float64
-	planned   int
-	done      int
-	counts    Result
-	summary   string
-	fault     string
-	log       []Report
+	progress  *ui.Signal[float64]
+	planned   *ui.Signal[int]
+	done      *ui.Signal[int]
+	counts    *ui.Signal[Result]
+	summary   *ui.Signal[string]
+	fault     *ui.Signal[string]
+	logs      *ui.Signal[[]Report]
 	firstDest string
-	outputDir string
-	stats     string
-	showToast string
+	outputDir *ui.Signal[string]
+	stats     *ui.Signal[string]
 	scanToken int
 
 	// The section the sidebar shows.
-	section string
-
-	// Widget state that lasts from frame to frame.
-	queueList ui.ListState
-	logList   ui.ListState
+	section *ui.Signal[string]
 }
 
 // newApp returns the state the window shows before anything ran.
 func newApp() *App {
 	return &App{
-		threads: 10,
-		tag:     true,
-		summary: "尚未开始。",
-		section: sectionQueue,
+		// The queue and the log hold slices, which == cannot compare: every
+		// write wakes their readers.
+		queue:    ui.NewSignalFunc[[]*queueEntry](nil, nil),
+		output:   ui.NewSignal(""),
+		template: ui.NewSignal(""),
+		depth:    ui.NewSignal(0.0),
+		threads:  ui.NewSignal(10.0),
+		tag:      ui.NewSignal(true),
+
+		skipExisting: ui.NewSignal(false),
+		dryRun:       ui.NewSignal(false),
+
+		hasRun:    ui.NewSignal(false),
+		running:   ui.NewSignal(false),
+		progress:  ui.NewSignal(0.0),
+		planned:   ui.NewSignal(0),
+		done:      ui.NewSignal(0),
+		counts:    ui.NewSignal(Result{}),
+		summary:   ui.NewSignal("尚未开始。"),
+		fault:     ui.NewSignal(""),
+		logs:      ui.NewSignalFunc[[]Report](nil, nil),
+		outputDir: ui.NewSignal(""),
+		stats:     ui.NewSignal(""),
+
+		section: ui.NewSignal(sectionQueue),
 	}
 }
 
@@ -230,7 +263,7 @@ func newMenu(a *App) *mygo.Menu {
 	})
 }
 
-// update runs fn on the main thread and draws a new frame. Use it from
+// update runs fn on the main thread, where the signals belong. Use it from
 // goroutines; the view itself runs on the main thread and changes the state
 // directly.
 func (a *App) update(fn func()) {
@@ -240,9 +273,13 @@ func (a *App) update(fn func()) {
 	a.win.Update(fn)
 }
 
-// toast asks for a message the next frame shows as a toast.
+// toast shows a message in the window.
 func (a *App) toast(message string) {
-	a.update(func() { a.showToast = message })
+	a.update(func() {
+		if a.toastFn != nil {
+			a.toastFn(message)
+		}
+	})
 }
 
 // pickFiles asks for containers and adds them to the queue.
@@ -298,16 +335,16 @@ func (a *App) pickOutput() {
 			return
 		}
 		directory := paths[0]
-		a.update(func() { a.output = directory })
+		a.update(func() { a.output.Set(directory) })
 	}()
 }
 
 // openOutput opens the directory the run wrote to with the file manager.
 func (a *App) openOutput() {
-	if a.outputDir == "" {
+	directory := a.outputDir.Peek()
+	if directory == "" {
 		return
 	}
-	directory := a.outputDir
 	go func() {
 		if err := mygo.Shell.OpenPath(directory); err != nil {
 			a.toast("打开目录失败：" + err.Error())
@@ -315,10 +352,16 @@ func (a *App) openOutput() {
 	}()
 }
 
+// entries is the queue's sources, in order.
+func (a *App) entries() []*queueEntry {
+	return a.queue.Peek()
+}
+
 // paths is the queue's inputs, in order.
 func (a *App) paths() []string {
-	paths := make([]string, len(a.queue))
-	for i, entry := range a.queue {
+	queue := a.entries()
+	paths := make([]string, len(queue))
+	for i, entry := range queue {
 		paths[i] = entry.path
 	}
 	return paths
@@ -326,37 +369,44 @@ func (a *App) paths() []string {
 
 // holds reports whether the queue already has the path.
 func (a *App) holds(path string) bool {
-	return slices.ContainsFunc(a.queue, func(entry *queueEntry) bool { return entry.path == path })
+	return slices.ContainsFunc(a.entries(), func(entry *queueEntry) bool { return entry.path == path })
 }
 
 // addPaths adds the paths to the queue, without duplicates.
 func (a *App) addPaths(paths []string) {
+	queue := a.entries()
+	next := make([]*queueEntry, len(queue), len(queue)+len(paths))
+	copy(next, queue)
 	changed := false
 	for _, path := range paths {
 		path = strings.TrimSpace(path)
-		if path == "" || a.holds(path) {
+		if path == "" || slices.ContainsFunc(next, func(entry *queueEntry) bool { return entry.path == path }) {
 			continue
 		}
-		a.queue = append(a.queue, &queueEntry{path: path})
+		next = append(next, newQueueEntry(path))
 		changed = true
 	}
-	if changed {
-		a.refreshStats()
-	}
-}
-
-// removeAt takes one input out of the queue.
-func (a *App) removeAt(index int) {
-	if index < 0 || index >= len(a.queue) {
+	if !changed {
 		return
 	}
-	a.queue = slices.Delete(a.queue, index, index+1)
+	a.queue.Set(next)
+	a.refreshStats()
+}
+
+// removePath takes one input out of the queue.
+func (a *App) removePath(path string) {
+	queue := a.entries()
+	next := slices.DeleteFunc(slices.Clone(queue), func(entry *queueEntry) bool { return entry.path == path })
+	if len(next) == len(queue) {
+		return
+	}
+	a.queue.Set(next)
 	a.refreshStats()
 }
 
 // clearQueue empties the queue.
 func (a *App) clearQueue() {
-	a.queue = nil
+	a.queue.Set(nil)
 	a.owners = nil
 	a.refreshStats()
 }
@@ -368,13 +418,14 @@ func (a *App) clearQueue() {
 func (a *App) refreshStats() {
 	a.scanToken++
 	token := a.scanToken
-	if len(a.queue) == 0 {
-		a.stats = ""
+	queue := a.entries()
+	if len(queue) == 0 {
+		a.stats.Set("")
 		return
 	}
 	paths := a.paths()
-	depth := int(math.Round(a.depth))
-	a.stats = "正在统计…"
+	depth := int(math.Round(a.depth.Peek()))
+	a.stats.Set("正在统计…")
 	go func() {
 		owners, sizes := scanBySource(paths, depth)
 		a.update(func() {
@@ -383,13 +434,17 @@ func (a *App) refreshStats() {
 				return
 			}
 			a.owners = owners
-			for i, entry := range a.queue {
+			for i, entry := range queue {
 				if i >= len(sizes) {
 					break
 				}
-				entry.total, entry.invalid, entry.scanned = sizes[i].total, sizes[i].invalid, true
+				total, invalid := sizes[i].total, sizes[i].invalid
+				entry.progress.Update(func(p entryProgress) entryProgress {
+					p.total, p.invalid, p.scanned = total, invalid, true
+					return p
+				})
 			}
-			a.stats = a.statsLine()
+			a.stats.Set(a.statsLine())
 		})
 	}()
 }
@@ -397,41 +452,46 @@ func (a *App) refreshStats() {
 // statsLine describes the queue: how many sources, and how much work.
 func (a *App) statsLine() string {
 	containers := 0
-	for _, entry := range a.queue {
-		containers += entry.total
+	queue := a.entries()
+	for _, entry := range queue {
+		containers += entry.progress.Peek().total
 	}
-	return fmt.Sprintf("%d 个来源 · %d 个 .ncm", len(a.queue), containers)
+	return fmt.Sprintf("%d 个来源 · %d 个 .ncm", len(queue), containers)
 }
 
 // start begins a run. It is called on the main thread, from the button, the
 // menu or the shortcut, and returns at once.
 func (a *App) start() {
-	if a.running || len(a.queue) == 0 {
+	queue := a.entries()
+	if a.running.Peek() || len(queue) == 0 {
 		return
 	}
 	request := a.request()
 	paths := a.paths()
 	ctx, cancel := context.WithCancel(context.Background())
 
-	// Every source starts over, so the queue shows this run's progress.
-	for _, entry := range a.queue {
-		entry.started, entry.done = false, 0
-		entry.converted, entry.skipped, entry.failed = 0, 0, 0
+	// Every source starts over, so the queue shows this run's progress. What
+	// the scan found stays, as the run expands the sources again anyway.
+	for _, entry := range queue {
+		entry.progress.Update(func(p entryProgress) entryProgress {
+			p.started, p.done = false, 0
+			p.converted, p.skipped, p.failed = 0, 0, 0
+			return p
+		})
 	}
-	a.hasRun = true
-	a.running = true
+	a.hasRun.Set(true)
+	a.running.Set(true)
 	a.cancelRun = cancel
 	a.owners = nil
-	a.progress = 0
-	a.planned = 0
-	a.done = 0
-	a.counts = Result{}
-	a.log = nil
+	a.progress.Set(0)
+	a.planned.Set(0)
+	a.done.Set(0)
+	a.counts.Set(Result{})
+	a.logs.Set(nil)
 	a.firstDest = ""
-	a.outputDir = ""
-	a.showToast = ""
-	a.fault = ""
-	a.summary = progressSummary(0, 0)
+	a.outputDir.Set("")
+	a.fault.Set("")
+	a.summary.Set(progressSummary(0, 0))
 
 	go a.runRequest(ctx, request, paths)
 }
@@ -447,13 +507,13 @@ func (a *App) cancel() {
 func (a *App) request() Request {
 	return Request{
 		Inputs:         a.paths(),
-		Output:         strings.TrimSpace(a.output),
-		OutputTemplate: strings.TrimSpace(a.template),
-		Tag:            a.tag,
-		Depth:          int(math.Round(a.depth)),
-		Threads:        int(math.Round(a.threads)),
-		DryRun:         a.dryRun,
-		SkipExisting:   a.skipExisting,
+		Output:         strings.TrimSpace(a.output.Peek()),
+		OutputTemplate: strings.TrimSpace(a.template.Peek()),
+		Tag:            a.tag.Peek(),
+		Depth:          int(math.Round(a.depth.Peek())),
+		Threads:        int(math.Round(a.threads.Peek())),
+		DryRun:         a.dryRun.Peek(),
+		SkipExisting:   a.skipExisting.Peek(),
 	}
 }
 
@@ -465,14 +525,18 @@ func (a *App) runRequest(ctx context.Context, request Request, paths []string) {
 	owners, sizes := scanBySource(paths, request.Depth)
 	a.update(func() {
 		a.owners = owners
-		a.planned = len(owners)
-		for i, entry := range a.queue {
+		a.planned.Set(len(owners))
+		for i, entry := range a.entries() {
 			if i >= len(sizes) {
 				break
 			}
-			entry.total, entry.invalid, entry.scanned = sizes[i].total, sizes[i].invalid, true
+			total, invalid := sizes[i].total, sizes[i].invalid
+			entry.progress.Update(func(p entryProgress) entryProgress {
+				p.total, p.invalid, p.scanned = total, invalid, true
+				return p
+			})
 		}
-		a.summary = progressSummary(0, a.planned)
+		a.summary.Set(progressSummary(0, len(owners)))
 	})
 
 	result, err := a.run.convert(ctx, request, func(report Report) {
@@ -484,57 +548,67 @@ func (a *App) runRequest(ctx context.Context, request Request, paths []string) {
 // record adds one container's result to the log, the tally and the source it
 // came from. It runs on the main thread, where the view reads the same state.
 func (a *App) record(report Report) {
-	a.log = append(a.log, report)
-	a.done++
-	a.counts.Total++
-	switch report.Outcome {
-	case string(app.OutcomeConverted):
-		a.counts.Converted++
-	case string(app.OutcomeSkipped):
-		a.counts.Skipped++
-	case string(app.OutcomeFailed):
-		a.counts.Failed++
-	}
+	a.logs.Update(func(logs []Report) []Report { return append(logs, report) })
+	a.done.Update(func(n int) int { return n + 1 })
+	done := a.done.Peek()
+	a.counts.Update(func(counts Result) Result {
+		counts.Total++
+		switch report.Outcome {
+		case string(app.OutcomeConverted):
+			counts.Converted++
+		case string(app.OutcomeSkipped):
+			counts.Skipped++
+		case string(app.OutcomeFailed):
+			counts.Failed++
+		}
+		return counts
+	})
 	if report.Dest != "" && a.firstDest == "" {
 		a.firstDest = report.Dest
 	}
-	if index, ok := a.owners[report.Source]; ok && index < len(a.queue) && a.queue[index].path == report.Source {
-		entry := a.queue[index]
-		entry.started = true
-		entry.done++
-		switch report.Outcome {
-		case string(app.OutcomeConverted), string(app.OutcomePlanned):
-			entry.converted++
-		case string(app.OutcomeSkipped):
-			entry.skipped++
-		case string(app.OutcomeFailed):
-			entry.failed++
+	if index, ok := a.owners[report.Source]; ok {
+		queue := a.entries()
+		if index < len(queue) && queue[index].path == report.Source {
+			queue[index].progress.Update(func(p entryProgress) entryProgress {
+				p.started = true
+				p.done++
+				switch report.Outcome {
+				case string(app.OutcomeConverted), string(app.OutcomePlanned):
+					p.converted++
+				case string(app.OutcomeSkipped):
+					p.skipped++
+				case string(app.OutcomeFailed):
+					p.failed++
+				}
+				return p
+			})
 		}
 	}
-	if a.planned > 0 {
-		a.progress = float64(a.done) / float64(a.planned)
+	planned := a.planned.Peek()
+	if planned > 0 {
+		a.progress.Set(float64(done) / float64(planned))
 	}
-	a.summary = progressSummary(a.done, a.planned)
+	a.summary.Set(progressSummary(done, planned))
 }
 
 // finish ends a run: the summary, and where "open the output directory" goes.
 func (a *App) finish(result Result, err error) {
-	a.running = false
+	a.running.Set(false)
 	a.cancelRun = nil
-	a.progress = 1
-	a.counts = result
+	a.progress.Set(1)
+	a.counts.Set(result)
 	if err != nil {
-		a.fault = err.Error()
-		a.summary = ""
+		a.fault.Set(err.Error())
+		a.summary.Set("")
 		return
 	}
-	a.summary = summarize(result)
+	a.summary.Set(summarize(result))
 	switch {
-	case strings.TrimSpace(a.output) != "":
-		a.outputDir = strings.TrimSpace(a.output)
+	case strings.TrimSpace(a.output.Peek()) != "":
+		a.outputDir.Set(strings.TrimSpace(a.output.Peek()))
 	case a.firstDest != "":
 		// No output directory set, so the converted files went beside their
 		// sources; open where the first one landed.
-		a.outputDir = filepath.Dir(a.firstDest)
+		a.outputDir.Set(filepath.Dir(a.firstDest))
 	}
 }
