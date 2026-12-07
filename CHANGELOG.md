@@ -4,6 +4,20 @@
 
 ## [Unreleased]
 
+### Changed
+
+- 升级 MyGo 到 **1.0（`v1.0.0-beta.2`）**，桌面界面从即时模式（视图每帧重跑）迁移到保留式、基于信号的引擎，按官方 [`migrate-ui` 指南](https://mygo.run/zh/docs/ui/migration) 完成：
+  - `App` 的状态全部改为 `*ui.Signal[T]`（队列、选项、运行进度与计数、日志、当前分区），队列里每个来源另有自己的进度信号，逐条结果只唤醒它所属的那一行。
+  - 视图只构建一次：条件分支改 `ui.Show`，分区切换改 `ui.DynamicOn`，队列与日志改用 `ui.List(items, key, row)` 并各自带稳定键；日志继续跟随末尾。
+  - 样式从链式方法改为 `style` 包属性（如 `s.Padding`、`s.Gap`、`s.Hover`、`ui.Animate`），主题经 `Context.SetThemes` 跟随系统偏好（外观、强调色、字号、对比度、减少动效），圆角保持 8。
+  - 控件接收信号：`ui.TextInput`、`ui.NumberInput`、`ui.Switch`；`depth` 变化经 `OnChange` 重新统计；文件拖入改用 `OnFileDragOver` / `OnFileDrop`。
+- `Report` 增加 `Seq` 字段，作为日志行的稳定键（同一来源重复入队时也不会撞键）。
+- 校验链路补上 `make ui-vet`（`go tool mygo vet`），并在 `internal/desktop/view_test.go` 断言视图没有未跟踪的信号读取、也不在视图主体里写信号。
+
+### Fixed
+
+- 日志面板迁移后仍从最新一条开始显示，与旧版一致。
+
 ## [0.2.0] - 2026-10-16
 
 ### Added

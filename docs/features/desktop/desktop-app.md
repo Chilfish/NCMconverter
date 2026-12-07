@@ -18,6 +18,7 @@ internal/desktop/
   runner.go              # 无窗口的转换内核（Request/Report/Result、单飞、错误归一）
   runner_test.go         # 转换内核测试（internal/ncmtest 夹具）
   view_test.go           # 视图测试（ui.NewTester，无需窗口）
+  log_test.go            # 日志面板从末尾开始的测试
 mygo.json                # MyGo 配置（纯数据，无需 JS 运行时）
 resources/icon.png       # 打包图标
 dist/                    # mygo build 产物（不提交）
@@ -91,10 +92,11 @@ func useConsole(stream **os.File, name string, flag int) {
 | 文件 | 作用 |
 | --- | --- |
 | [`app.go`](../../../internal/desktop/app.go) | `App` 状态、窗口、菜单、对话框与运行编排 |
-| [`view.go`](../../../internal/desktop/view.go) | 原生 UI 视图与辅助函数（`Content: ui.View(a.view)` 每帧重绘） |
+| [`view.go`](../../../internal/desktop/view.go) | 原生 UI 视图与辅助函数（`Content: ui.View(a.view)`，视图只构建一次） |
 | [`runner.go`](../../../internal/desktop/runner.go) | **无窗口**的转换内核：`Request`/`Report`/`Result`、单飞、错误归一 |
 | [`runner_test.go`](../../../internal/desktop/runner_test.go) | 转换内核测试（`internal/ncmtest` 夹具） |
 | [`view_test.go`](../../../internal/desktop/view_test.go) | 视图测试（`ui.NewTester`，无需窗口） |
+| [`log_test.go`](../../../internal/desktop/log_test.go) | 日志面板从末尾开始的测试 |
 
 **窗口**：`mygo.NewWindow` 的参数如下，窗口自带的标题栏被隐藏，交由视图在 `TitleBarHeight`（52）里自绘（见 §4）；`VibrancySidebar` 的材质透出侧栏。
 
@@ -110,9 +112,11 @@ func useConsole(stream **os.File, name string, flag int) {
 
 **拖到窗口任意位置**的文件由 `Window.OnFileDrop` 接收并入队。
 
-**App 状态**：`App` 持有队列（`[]*queueEntry`）、各项选项、当前/最近一次运行（进度、计数、汇总、错误、日志）与所选分区。转换在内核的 goroutine 上跑，跨线程一律经 `Window.Update` 回主线程；视图只在主线程读写状态。
+**App 状态**：`App` 的状态是 **MyGo 1.0 的信号**（`*ui.Signal[T]`），不是普通字段：队列（`*ui.Signal[[]*queueEntry]`）、各项选项、当前/最近一次运行（进度、计数、汇总、错误、日志）与所选分区各是一个信号，队列里每个来源另有自己的 `progress` 信号。视图只构建一次，元素的绑定直接跟随这些信号；转换在内核的 goroutine 上跑，跨线程一律经 `Window.Update` 回主线程，在那里写信号。
 
-**菜单与对话框**：应用菜单 / 文件（添加文件… `CmdOrCtrl+O`、添加文件夹… `CmdOrCtrl+Shift+O`、Close）/ 转换（开始转换 `CmdOrCtrl+Return`、取消、打开输出目录）/ 编辑 / 视图 / 窗口；macOS 关闭全部窗口后留在 Dock，点图标重开。对话框用 `mygo.Dialog.Open` 选文件 / 文件夹 / 输出目录，会阻塞，所以在 `go func()` 里调，选完再 `Window.Update`；动作出错时用 `ui.Context.Toast` 提示。
+> 1.0 把 `ui` 从即时模式（视图每帧重跑）换成了保留式、基于信号的引擎：视图在窗口打开时**只运行一次**，元素常驻，只有绑定到变化的属性才更新。迁移按官方 [migrate-ui 指南](https://mygo.run/zh/docs/ui/migration) 完成：条件分支改用 `ui.Show` / `ui.DynamicOn`，列表改用 `ui.List(items, key, row)`，样式从链式方法改成 `style` 包属性（`s.Padding(…)`、`s.Hover(…)`），控件接收信号而不是指针，跨帧标识由元素本身承担。
+
+**菜单与对话框**：应用菜单 / 文件（添加文件… `CmdOrCtrl+O`、添加文件夹… `CmdOrCtrl+Shift+O`、Close）/ 转换（开始转换 `CmdOrCtrl+Return`、取消、打开输出目录）/ 编辑 / 视图 / 窗口；macOS 关闭全部窗口后留在 Dock，点图标重开。对话框用 `mygo.Dialog.Open` 选文件 / 文件夹 / 输出目录，会阻塞，所以在 `go func()` 里调，选完再 `Window.Update`；动作出错时用 `ui.Context.Toast` 提示（视图在创建时把 `c.Toast` 交给 `App`，处理器里只调它）。
 
 **转换内核**：[`runner.go`](../../../internal/desktop/runner.go) 的 `runner` 不持有窗口，因此可被测试直接驱动。两条关键语义与旧版一致：
 
@@ -123,14 +127,14 @@ func useConsole(stream **os.File, name string, flag int) {
 
 ## 4. 原生界面
 
-视图（[`view.go`](../../../internal/desktop/view.go)）每帧从状态重绘，版面是**半透明侧栏 + 不透明内容区**：
+视图（[`view.go`](../../../internal/desktop/view.go)）在窗口打开时构建一次，之后由信号驱动更新；版面是**半透明侧栏 + 不透明内容区**：
 
-- **侧栏**：来自窗口的 `VibrancySidebar` 材质；平台没有材质（Linux）时侧栏改画 `Surface` 底色。三个分区各带一个图标，队列与日志另带计数徽标——**转换队列**、**选项**、**日志**。
-- **标题栏**：内容区自绘的内嵌标题栏（用 `Element.DragWindow` 拖动，经 `Context.TitleBar` 避开窗口控件），放着分区名、运行状态与动作（运行中显示**取消**，以及主按钮**开始转换**）。标题栏**在每个分区都显示运行状态**：运行中是 spinner + `d / t`，结束后是 已完成 / 完成 · N 个失败 / 已取消 / 试运行完成 / 运行失败。
+- **侧栏**：来自窗口的 `VibrancySidebar` 材质；平台没有材质（Linux）时侧栏改画 `Surface` 底色（`s.Dynamic` 跟随 `Context.Vibrancy()`）。三个分区各带一个图标，队列与日志另带计数徽标——**转换队列**、**选项**、**日志**。
+- **标题栏**：内容区自绘的内嵌标题栏（用 `Element.DragWindow` 拖动，经 `Context.TitleBar` 的 `Reader` 避开窗口控件），放着分区名、运行状态与动作（运行中显示**取消**，以及主按钮**开始转换**）。标题栏**在每个分区都显示运行状态**：运行中是 spinner + `d / t`，结束后是 已完成 / 完成 · N 个失败 / 已取消 / 试运行完成 / 运行失败。
 - **队列面板**：动作行（添加文件… / 添加文件夹… / 清空）、运行状态卡片、来源列表与统计行。
-- **选项面板**：原生 `ui.Form` 放进 `ui.Fieldset`，字段为 输出目录 / 命名模板 / 目录层级 depth / 并发数 threads / 写入标签与封面 / 跳过已存在的文件 / 试运行；运行中整体禁用。
-- **日志面板**：`ui.List` 跟着末尾滚动，每条带结果徽标与「来源 → 目标」。
-- **主题**：用 `Context.SetTheme` 把 `Radius` 调成 8，其余跟随桌面（外观、强调色、字号、对比度、减少动态效果）。
+- **选项面板**：原生 `ui.Form` 放进 `ui.Fieldset`，字段为 输出目录 / 命名模板 / 目录层级 depth / 并发数 threads / 写入标签与封面 / 跳过已存在的文件 / 试运行；运行中整体 `Disabled`。
+- **日志面板**：`ui.List` 用 `FollowEnd()` 跟着末尾，每条带结果徽标与「来源 → 目标」。
+- **主题**：`ui.Effect` 里按桌面偏好（`Context.Preferences`）定制 `ui.LightTheme` / `ui.DarkTheme` 的 `Radius = 8`，再经 `Context.SetThemes` 交给窗口，外观、强调色、字号、对比度、减少动态效果都继续跟随系统。
 - 动作的错误以 `ui.Context.Toast` 弹出。
 
 **逐来源状态**：队列里每个来源显示它此刻的阶段，前面带一个标记——**环**（等待）、**旋转**（转换中）、**对勾**（完成）、**感叹**（失败或不可读）：
@@ -172,6 +176,16 @@ MyGo CLI 通过 [`go.mod`](../../../go.mod) 的 **tool 指令**（`tool github.c
 
 `make build` 保持为「快」的编译门禁，它的二进制用于 CLI（`bin/ncmconverter --help` 等）；桌面开发与打包一律走 `mygo dev` / `mygo build`。发布链路与产物清单见 [发布产物](../release/release-artifacts.md)。
 
+### 5.2 原生 UI 的 1.0 模型与校验
+
+MyGo 1.0 的 `ui` 是**保留式、基于信号**的引擎：`Content` 是 `func()`，视图构建一次，元素跟随绑定更新。写视图时只要遵守三条，`mygo vet` 与视图测试就能兜住常见错误：
+
+- 视图主体里读信号只读一次，要让元素跟随就传信号、函数或 `ui.Memo` 给属性，而不是 `Get()` 后拼接字符串；
+- 随状态变化的分支与集合用 `ui.Show` / `ui.For` / `ui.DynamicOn`，不要写普通 `if` / `for`；
+- 信号只在处理器和 `ui.Watch` 的 apply 里写，别在视图主体或 `ui.Effect` 里写。
+
+`make ui-vet`（`go tool mygo vet`）按文件与行报告违反这三条的位置；`view_test.go` 里的 `TestViewReadsNoSignalUntracked` 用 `Tester.Untracked()` / `Tester.OwnedWrites()` 在测试里再兜一遍。升级 MyGo 版本时先跑 `go tool mygo migrate-ui`（`-write` 才落盘），再逐条处理它留下的 `TODO(mygo 1.0)`，最后 `make ui-vet && make test`。
+
 ## 6. 平台差异与运行时依赖
 
 | | macOS | Windows | Linux |
@@ -195,6 +209,6 @@ MyGo CLI 通过 [`go.mod`](../../../go.mod) 的 **tool 指令**（`tool github.c
 
 ## 相关测试 / 文档
 
-- 测试：`internal/desktop/runner_test.go`（转换内核，无窗口，`internal/ncmtest` 夹具）、`internal/desktop/view_test.go`（视图测试，`ui.NewTester`，无窗口）、`internal/app/report_test.go`（回调语义）
+- 测试：`internal/desktop/runner_test.go`（转换内核，无窗口，`internal/ncmtest` 夹具）、`internal/desktop/view_test.go`（视图测试，`ui.NewTester`，无窗口，并校验没有未跟踪的读取与越界写入）、`internal/desktop/log_test.go`（日志跟随末尾）、`internal/app/report_test.go`（回调语义）
 - 需求与设计：[`requirements/desktop/`](../../requirements/desktop/)；UI 设计见 [`requirements/desktop/02-design/ui-design.md`](../../requirements/desktop/02-design/ui-design.md)；决策：[ADR-010](../../planning/architecture.md)、[ADR-011](../../planning/architecture.md)
 - 发布：[`features/release/release-artifacts.md`](../release/release-artifacts.md)；CLI 语义：[`features/cli/cli-and-orchestration.md`](../cli/cli-and-orchestration.md)

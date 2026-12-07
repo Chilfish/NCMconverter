@@ -4,12 +4,12 @@
 > 决策：[ADR-011](../../../planning/architecture.md)（原生 UI 取代 web 前端）、[design-decisions DD-3/DD-8](../05-review/design-decisions.md)
 > 实现：[`internal/desktop/view.go`](../../../../internal/desktop/view.go)（视图）、[`app.go`](../../../../internal/desktop/app.go)（状态与装配）、[`runner.go`](../../../../internal/desktop/runner.go)（无窗口内核）
 
-界面是 MyGo 的**原生 UI**（`github.com/egoist/mygo/ui`）：Go 代码逐帧声明，MyGo 在 GPU 上绘制，没有网页、没有 webview、没有绑定层。控件与配色来自**主题**，主题跟随桌面（外观、强调色、字号、对比度、减弱动效），因此观感与系统一致，而不是用 CSS 去模仿原生。
+界面是 MyGo 的**原生 UI**（`github.com/egoist/mygo/ui`）：视图在窗口打开时用 Go 构建一次，元素常驻并由信号驱动更新，MyGo 在 GPU 上绘制，没有网页、没有 webview、没有绑定层。控件与配色来自**主题**，主题跟随桌面（外观、强调色、字号、对比度、减弱动效），因此观感与系统一致，而不是用 CSS 去模仿原生。
 
 ## 1. 原则
 
 1. **状态可见**：任何时刻都能看出「队列里有什么、跑到哪一步、结果如何」，不靠用户从日志里推断。
-2. **控件即系统控件**：优先用 `ui.Sidebar`/`ui.Form`/`ui.List`/`ui.Progress`/`ui.Switch`/`ui.Badge` 等原生控件，不手搓外观。
+2. **控件即系统控件**：优先用 `ui.Sidebar`/`ui.Form`/`ui.List`/`ui.ProgressBar`/`ui.Switch`/`ui.Badge` 等原生控件，不手搓外观。
 3. **颜色有语义**：成功/警告/失败分别取主题的 `Success`/`Warning`/`Danger`；未发生的事以 `TextMuted` 低调呈现，已发生的事以彩色胶囊强调。
 4. **无窗口可测**：视图只依赖状态，能用 `ui.NewTester` 在内存里渲染并断言，不引入需要窗口的测试。
 
@@ -28,9 +28,9 @@
 | `Vibrancy` | `mygo.VibrancySidebar` | 侧栏用系统材质 |
 | `Content` | `ui.View(a.view)` | 原生视图 |
 
-- **内嵌标题栏**：视图用 `Context.TitleBar()` 取窗口控件占用的空间（`Height`/`Left`/`Right`），标题栏行按它留白，并用 `Element.DragWindow()` 让空白处可拖动窗口。macOS 上红绿灯内嵌在侧栏之上；Windows/Linux 上窗口控件落在内容区，`bar.Right` 自动把它们让开。
-- **材质**：`Vibrancy` 只在视图**不画背景**处透出。因此 `Context.Vibrancy()` 为真时根元素置透明、侧栏不画背景；为假时（Linux 没有材质）侧栏退化为不透明的 `Surface` 背景，内容区始终不透明。**这样一处代码在三平台都成立**。
-- 窗口任意位置接收文件拖放（`Window.OnFileDrop`），也保留视图内的拖放区（`Element.DroppedFiles`）。
+- **内嵌标题栏**：视图用 `Context.TitleBar()` 取窗口控件占用的空间（一个 `ui.Reader[ui.TitleBar]`，含 `Height`/`Left`/`Right`），标题栏行按它在 `s.Dynamic` 里留白，并用 `Element.DragWindow()` 让空白处可拖动窗口。macOS 上红绿灯内嵌在侧栏之上；Windows/Linux 上窗口控件落在内容区，`bar.Right` 自动把它们让开。
+- **材质**：`Vibrancy` 只在视图**不画背景**处透出。因此 `Context.Vibrancy()`（一个 `ui.Reader[bool]`）为真时根元素置透明、侧栏不画背景；为假时（Linux 没有材质）侧栏退化为不透明的 `Surface` 背景，内容区始终不透明。**这样一处代码在三平台都成立**。
+- 窗口任意位置接收文件拖放（`Window.OnFileDrop`），也保留视图内的拖放区（`Element.OnFileDrop` / `Element.OnFileDragOver`）。
 
 ## 3. 布局
 
@@ -50,13 +50,13 @@ Row（Stretch）
      │    └─ PrimaryButton「开始转换」（运行中或队列为空时 Disabled）
      └─ Divider + 分区内容
           ├─ 转换队列：操作行 → 状态卡 → 来源列表（Grow）/ 拖放区 → 统计行
-          ├─ 选项：   ui.Scroll → ui.Fieldset → ui.Form
+          ├─ 选项：   ui.ScrollView → ui.Fieldset → ui.Form
           └─ 日志：   ui.List（`FollowEnd`，Grow）→ 条数
 ```
 
 - **侧栏**用 `ui.Sidebar`，三个分区常驻可见；数量徽标让用户不切分区也能知道队列与日志的规模。
 - **内容区宽度**在选项分区限制为 `MaxWidth 680`，避免表单被拉得过宽（readable measure）。
-- **主题微调**：`Context.SetTheme` 把 `Radius` 调为 8，其余沿用默认主题（默认主题已跟随系统强调色、字号与对比度）。
+- **主题微调**：`ui.Effect` 中按 `Context.Preferences()` 定制 `ui.LightTheme` / `ui.DarkTheme` 的 `Radius = 8`，再经 `Context.SetThemes` 交给窗口，其余（外观、强调色、字号、对比度、减少动效）继续跟随系统。
 
 ## 4. 转换队列的状态流转
 
@@ -64,7 +64,7 @@ Row（Stretch）
 
 ### 4.1 来源的阶段
 
-每个队列项是一个「来源」（一个文件或一个目录），`queueEntry` 记录它与本次运行对它的计数：
+每个队列项是一个「来源」（一个文件或一个目录），`queueEntry` 持有它的路径与一个 `*ui.Signal[entryProgress]`，后者记录本次运行对它的计数；列表行读到的是这一个信号，因此一条结果只更新它所属的那一行：
 
 | 阶段 | 文案 | 标记 | 颜色 |
 | --- | --- | --- | --- |
@@ -82,7 +82,7 @@ Row（Stretch）
 
 队列分区顶部，**运行一开始就出现、结束后保留**（结果不会随日志滚走）：
 
-- 运行中：`ui.Progress`（`转换进度`）；计划数未知时用不确定长度（负值）。
+- 运行中：`ui.ProgressBar`（`转换进度`）；计划数未知时用不确定长度（负值）。
 - 计数胶囊：`已转换 N` / `已跳过 N` / `失败 N`——为零的画成低调的 `TextMuted`，非零的分别着色 `Success`/`Warning`/`Danger`。
 - 汇总文案：`共 N 个 · 1.2s`，试运行/取消时追加 `· 试运行` / `· 已取消`。
 - `打开输出目录` 按钮（无输出目录时禁用；试运行下不显示）。

@@ -109,7 +109,7 @@ make test           # go test ./...
 make test-race      # go test -race ./...（CI 门禁）
 make coverage       # 写入 coverage.out
 make vet            # go vet ./...
-make ui-vet         # go tool mygo vet：另查原生 UI 的 build 生命周期
+make ui-vet         # go tool mygo vet：查原生 UI 的绑定、信号读写与元素生命周期
 make fmt            # gofmt -w .
 make fmt-check      # 只检查，不修改
 make lint           # 需要 golangci-lint v2（CI 锁定 v2.14.0）

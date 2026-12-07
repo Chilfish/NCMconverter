@@ -41,9 +41,10 @@
 
 界面是 MyGo 的**原生 UI**（`github.com/egoist/mygo/ui`），不是网页，也没有绑定层。以下约定不可逾越：
 
-- **视图跑在主线程**：直接读写 `App` 状态即可；**从别的 goroutine 改动状态必须经 `Window.Update`**——转换 goroutine 绝不直接碰状态。
-- **`ui.Element` 只在一趟 build 内有效**：不得存进状态、闭包或 goroutine，否则下一帧即悬垂。MyGo 的 `go tool mygo vet` 会抓这类错误。
-- **集合要有身份**：列表/表格等集合必须给稳定的 `Key`/`ListState`，让每帧与上一帧对得上（日志列表跟随末尾用 `ListState.FollowEnd`）。
+- **视图只构建一次**（MyGo 1.0 起是保留式、基于信号的引擎）：状态放 `*ui.Signal[T]`，视图主体里读一次信号只读一次，要让元素跟随就把信号、`ui.Memo` 或闭包交给属性；随状态变化的分支与集合用 `ui.Show` / `ui.For` / `ui.DynamicOn`。
+- **信号只在处理器与 `ui.Watch` 的 apply 里写**：视图主体与 `ui.Effect` 里不得写信号，否则开发构建会报告、`go tool mygo vet` 也会标出。
+- **元素与视图同寿**：`ui.Element` 可以存进状态、闭包或 `Ref`（不再是每帧重建），但只能在行或视图存续期间使用；`go tool mygo vet` 会抓「在视图之外创建元素」这类错误。
+- **集合要有身份**：列表等集合必须给稳定的键函数（`ui.List(items, key, row)`），日志列表用 `FollowEnd()` 跟随末尾。
 - 业务文案中文；标识符英文。
 
 ## 6. 禁止事项（本功能特有）
@@ -52,6 +53,6 @@
 | --- | --- |
 | 在 `internal/app` 里 import mygo，或把 mygo 的类型塞进 `Options` | 用 `OnFile func(FileResult)` 这种纯 Go 回调 |
 | 让桌面重写 `convert`/`outputPath`/`lyrics` | 复用 `internal/app`（否则两套逻辑必然漂移） |
-| 在转换 goroutine 里直接读写 `App` 状态 | 状态变化一律经 `Window.Update`（§5） |
-| 把 `ui.Element` 存进状态、闭包或 goroutine | 每趟 build 重新构造；`go tool mygo vet` 会抓 |
-| 给列表/集合不设 `Key`/`ListState` | 用稳定 Key 与 `ListState` 保持身份（§5） |
+| 在转换 goroutine 里直接读写状态 | 状态变化一律经 `Window.Update` 回主线程再写信号（§5） |
+| 在视图主体里 `Get()` 后拼字符串或写普通 `if`/`for` | 传信号/`ui.Memo` 给属性，分支用 `ui.Show`/`DynamicOn`，集合用 `ui.For`/`ui.List` |
+| 给列表不设稳定键 | 用路径、序号等稳定键函数保持行身份（§5） |

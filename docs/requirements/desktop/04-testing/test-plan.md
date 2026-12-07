@@ -52,16 +52,22 @@
 | `TestViewShowsTheEmptyLog` | 空日志给出占位 |
 | `TestViewShowsTheQueue` | 队列列出已添加的路径 |
 | `TestViewAddsAPathOnlyOnce` | 同一路径只入队一次 |
+| `TestViewRemovesAPath` | 从队列移除一个来源后其余不动 |
 | `TestViewShowsWhereEachSourceIs` | 每个来源显示它已达到的阶段 |
 | `TestQueueEntryStatus` | 表驱动：各来源阶段（`待处理`／`转换中 · d/t`／`N 已转换 · M 跳过 · K 失败`／`N 个将转换`／`无 .ncm`／`路径不可用`）的措辞 |
 | `TestViewShowsTheRunOutcomes` | 显示每个文件的结果 |
 | `TestViewShowsTheRunSummary` | 队列区显示运行汇总 |
 | `TestViewShowsTheRunStateFromEverySection` | 从任一分区都能看到运行状态 |
 | `TestViewShowsAFailedRun` | 运行失败时的界面表现 |
+| `TestViewFollowsTheQueue` | 视图创建之后再入队，列表仍会跟上（绑定而非一次性读取） |
+| `TestViewReadsNoSignalUntracked` | `Tester.Untracked()` / `OwnedWrites()` 为空：视图只通过绑定读信号、不在主体写信号 |
+| `TestLogFollowsEnd` | 日志列表从最新一条开始显示（`FollowEnd`） |
 | `TestSummarize` | 汇总文案组装 |
 | `TestProgressSummary` | 进度文案（`d / t`）组装 |
 | `TestOutcomeLabels` | 结果标签文案 |
 | `TestSectionTitles` | 分区标题文案 |
+
+> 视图的「状态跟随」由 MyGo 1.0 的信号引擎保证；`TestViewFollowsTheQueue` 与 `TestViewReadsNoSignalUntracked` 把这条约束钉进测试，`go tool mygo vet`（`make ui-vet`）在 CI 里再静态校验一遍。
 
 > 对话框（系统的打开/保存面板）由操作系统拥有，`ui.NewTester` 无法驱动，因此涉及对话框的路径仍归入 §3 的人工冒烟。
 
@@ -92,7 +98,7 @@ CI 与 `go test` 覆盖不到的，按 [PRD §7](../01-requirements/PRD.md) 逐�
 ```sh
 make fmt-check      # gofmt -l . 无输出
 make vet            # go vet ./...（会抓 runner 的值接收者复制锁）
-make ui-vet         # go tool mygo vet：另抓「ui.Element 被存进状态/闭包/goroutine」
+make ui-vet         # go tool mygo vet：查未跟踪的信号读取、主体/Effect 里的写入、视图外创建元素
 make test-race      # 含新增用例
 make build          # go build ./cmd/ncmconverter（CLI 路径可编译）
 make coverage       # 覆盖率 artifact（无阈值门禁，沿用现状）

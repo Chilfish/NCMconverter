@@ -93,7 +93,7 @@ NCMconverter 目前只有 `cmd/ncmconverter` 一个批处理 CLI：能并发转�
 
 ### FR-5 平台与外观
 
-- FR-5.1 亮/暗、强调色、字号、对比度、减弱动效跟随系统；主题经 `Context.SetTheme` 微调（`Radius = 8`），窗口底色与主题一致，避免切换时闪白。
+- FR-5.1 亮/暗、强调色、字号、对比度、减弱动效跟随系统；主题在 `ui.Effect` 中按 `Context.Preferences()` 微调（`Radius = 8`）后经 `Context.SetThemes` 生效，窗口底色与主题一致，避免切换时闪白。
 - FR-5.2 中文界面；文案与 CLI 的 `--help` 概念一致。
 - FR-5.3 窗口尺寸、最小尺寸合理；记忆上次位置（`StateKey`）。
 - FR-5.4 菜单：应用菜单、文件（添加文件/添加文件夹/关闭）、编辑、视图、窗口、转换（开始转换/取消/打开输出目录）；快捷键 `CmdOrCtrl+O`、`CmdOrCtrl+Shift+O`、`CmdOrCtrl+Return`（开始转换）。

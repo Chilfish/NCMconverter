@@ -119,7 +119,7 @@
 - **决策**: 桌面的窗口界面用 MyGo 的 **原生 UI**（`github.com/egoist/mygo/ui`，Go 直接声明、GPU 绘制）实现，**取代** [ADR-010](#adr-010-桌面应用与-cli-共用一个二进制mygo) 当时选定的 web 前端方案（原 [design-decisions DD-3](../requirements/desktop/05-review/design-decisions.md)）。据此删除 `desktop/`（HTML/TS/CSS）、`mygo.config.ts`、`package.json`、`tsconfig.json`、`vite.config.ts`、`bun.lock`，改为 Go 视图（`internal/desktop/view.go`）与 `mygo.json`；MyGo CLI 以 `go.mod` 的 **tool 指令**引入，工具链变为 `go tool mygo`。
 - **背景**:
   - ADR-010 的选择理由是「表单/列表/日志用 HTML 写最快」。实测下来，web 前端产出的界面**不像原生应用**（自绘的按钮/表单/进度条与系统控件观感不一致），UX 也差。
-  - MyGo 自带完整的原生控件与主题体系：`ui.Form`/`Field`/`Fieldset`、`ui.List`、`ui.Sidebar`、`ui.Toolbar`、`ui.Badge`、`ui.Progress`/`Spinner`、`ui.Switch`，主题跟随系统外观/强调色/字号/对比度，并支持隐藏标题栏（`TitleBarHiddenInset` + `Context.TitleBar` + `DragWindow`）与窗口材质（`Vibrancy`，macOS 全量、Windows 11 Mica/Acrylic）。
+  - MyGo 自带完整的原生控件与主题体系：`ui.Form`/`Field`/`Fieldset`、`ui.List`、`ui.Sidebar`、`ui.Toolbar`、`ui.Badge`、`ui.ProgressBar`/`Spinner`、`ui.Switch`，主题跟随系统外观/强调色/字号/对比度，并支持隐藏标题栏（`TitleBarHiddenInset` + `Context.TitleBar` + `DragWindow`）与窗口材质（`Vibrancy`，macOS 全量、Windows 11 Mica/Acrylic）。MyGo 1.0 起界面是保留式、基于信号的引擎（视图只构建一次、元素跟随信号更新）。
   - 原生 UI 的视图能在**没有窗口**的情况下由 `ui.NewTester` 驱动，因此界面第一次变得可自动化测试。
 - **理由**:
   - 观感与交互直接由系统控件与主题决定，跟随系统设置，不需要用 CSS 去模仿原生。

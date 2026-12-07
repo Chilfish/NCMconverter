@@ -80,7 +80,7 @@ ncmconverter                          # 无参数：打开桌面窗口
 
 ### 开发与打包
 
-桌面窗口是 [MyGo](https://github.com/egoist/mygo) 的**原生 UI**，界面由 Go 代码绘制、直接跑在 GPU 上，没有 webview、没有 HTML/JS，因此不需要 bun/Node。开发用 `make dev`，打包用 `make desktop`：
+桌面窗口是 [MyGo](https://github.com/egoist/mygo) 的**原生 UI**，界面由 Go 代码绘制、直接跑在 GPU 上，没有 webview、没有 HTML/JS，因此不需要 bun/Node。界面使用 MyGo 1.0 的保留式、基于信号的引擎：视图只构建一次，元素跟随信号更新。开发用 `make dev`，打包用 `make desktop`：
 
 ```sh
 make dev             # go tool mygo dev：开发应用，改动 Go 代码即重建
@@ -104,6 +104,7 @@ make test          # go test ./...
 make test-race     # go test -race ./...
 make coverage      # 写入 coverage.out
 make vet
+make ui-vet        # go tool mygo vet：检查原生 UI 的绑定与信号用法
 make fmt-check
 make lint          # 需要 golangci-lint v2
 make dev           # go tool mygo dev：开发桌面应用

@@ -229,7 +229,7 @@ return result, err                          // 输入不可读、threads<1 之�
 
 ### 5.4 文件拖放
 
-两条路径都汇到同一个 `addPaths`：视图内的拖放区（`Element.DroppedFiles`，队列为空时显示）与窗口级 `Window.OnFileDrop`（队列非空时元素不接管，故落到窗口）。
+两条路径都汇到同一个 `addPaths`：视图内的拖放区（`Element.OnFileDrop` / `Element.OnFileDragOver`，队列为空时显示）与窗口级 `Window.OnFileDrop`（队列非空时元素不接管，故落到窗口）。
 
 ## 6. 状态流转与来源归属
 
