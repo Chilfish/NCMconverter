@@ -4,13 +4,13 @@ go 1.27.3
 
 require (
 	github.com/bogem/id3v2 v1.2.0
-	github.com/egoist/mygo v1.0.0-beta.2
+	github.com/egoist/mygo v1.0.0-beta.9
 	github.com/go-flac/flacpicture/v2 v2.0.2
 	github.com/go-flac/flacvorbis/v2 v2.0.2
 	github.com/go-flac/go-flac/v2 v2.0.4
-	github.com/urfave/cli/v3 v3.13.0
-	golang.org/x/sync v0.24.0
-	golang.org/x/text v0.43.0
+	github.com/urfave/cli/v3 v3.14.0
+	golang.org/x/sync v0.25.0
+	golang.org/x/text v0.44.0
 )
 
 require (
